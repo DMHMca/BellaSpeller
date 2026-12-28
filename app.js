@@ -6,8 +6,8 @@ const DEBUG = true; // true: settings button on every screen and no PIN. Set fal
 const QUIET = location.search.indexOf('quiet') >= 0; // adding ?quiet=1 to the address silences everything (for testing)
 function soundOn() { return QUIET ? false : S.sound === undefined ? true : S.sound === true; } // on by default
 let testMode = false; // true while she is being tested: the spoken word is the test, so it is always on and there is no button to turn it off
-const APP_VER = '3.138'; // bump with every release
-const APP_VERSION = 'version ' + APP_VER + ', 26 December 2026' + (DEBUG ? ' (debug mode)' : '');
+const APP_VER = '3.139'; // bump with every release
+const APP_VERSION = 'version ' + APP_VER + ', 28 December 2026' + (DEBUG ? ' (debug mode)' : '');
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -71,6 +71,29 @@ async function mirrorPut(j) {
 async function mirrorGet() {
   const db = await mirrorDb; if (!db) return null;
   return new Promise(res => { try { const q = db.transaction('state').objectStore('state').get('S'); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } });
+}
+// Before a new version changes anything, keep a copy of the data as the old version left it, however the update arrived.
+(function keepBeforeUpdate() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (localStorage.getItem('bellaspeller-ver') === APP_VER) return;
+    const done = () => { try { localStorage.setItem('bellaspeller-ver', APP_VER); } catch (e) { } };
+    if (!raw || looksFresh(JSON.parse(raw))) { done(); return; }
+    mirrorDb.then(db => { if (!db) return; const t = db.transaction('state', 'readwrite'); t.objectStore('state').put({ raw, date: today() }, 'before-update'); t.oncomplete = done; });
+  } catch (e) { }
+})();
+async function saveBeforeUpdate() {
+  const db = await mirrorDb;
+  const c = db && await new Promise(res => { try { const q = db.transaction('state').objectStore('state').get('before-update'); q.onsuccess = () => res(q.result); q.onerror = () => res(null); } catch (e) { res(null); } });
+  if (!c) { alert('There is no copy from before an update on this device yet.'); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(Object.assign(JSON.parse(c.raw), { orKey: undefined, aiKey: undefined }), null, 1)], { type: 'application/json' }));
+  a.download = 'bellaspeller-before-update-' + c.date + '.json'; document.body.appendChild(a); a.click(); a.remove();
+}
+// Pressing Update also saves a backup file, and gives the download a moment to start before the page reloads.
+async function backupBeforeReload() {
+  if (looksFresh(S)) return;
+  try { backupNow(); await new Promise(r => setTimeout(r, 1500)); } catch (e) { }
 }
 let S = load();
 const curWeek = () => S.weeks.find(w => w.id === S.cur) || S.weeks[S.weeks.length - 1];
@@ -2502,7 +2525,7 @@ function helpPane() {
 
   ${sec('4. Updating the app, and what to do if it stops working', `
     ${sub('Updating', `
-      <p>When a new version is ready, a pink <b>Update</b> button appears on the home screen. Tap it. On a larger screen the version number at the bottom left also works as an update button. If it does not seem to update, open the app's web address with <b>?u=</b> and the new version number on the end, for example the usual address followed by ?u=3.114.</p>
+      <p>When a new version is ready, a pink <b>Update</b> button appears on the home screen. Tap it: it saves a backup file first. On a larger screen the version number at the bottom left also works as an update button. If it does not seem to update, open the app's web address with <b>?u=</b> and the new version number on the end, for example the usual address followed by ?u=3.114.</p>
       <p>The address is case-sensitive: the part after the slash starts with a capital B and a capital S.</p>`)}
     ${sub('If it freezes or a screen is blank', `
       <p>Press <b>Home</b> or <b>Back</b> at the top if you can. If not, close the page or app and open it again. Her answers and settings are saved on the device as she goes, so nothing is lost.</p>`)}
@@ -2637,6 +2660,8 @@ function adult() {
     <label>Story AI address (leave blank for OpenRouter; any OpenAI-style service works, for example Z.ai)</label><input id="aiBase" type="text" autocomplete="off" placeholder="https://openrouter.ai/api/v1" value="${esc(S.aiBase || '')}">
     <label>Story AI key (leave blank to use the OpenRouter key)</label><input id="aiKey" type="password" autocomplete="off" value="${esc(S.aiKey || '')}">
     <div><button id="saveName" class="btn">Save settings</button> <button id="backup" class="btn small">Save a backup file</button> <button id="restore" class="btn small">Load a backup file</button><input id="restoreFile" type="file" accept=".json,application/json" hidden></div>
+    <p class="note">A copy of everything is kept on this device just before each update. If an update goes wrong, save that copy to a file here, then press Load a backup file.</p>
+    <div><button id="oldcopy" class="btn small">Save the copy from before the last update</button></div>
     <p class="note">To move everything to another device (told stories, words, settings, her answers): save a backup file here, send it to the other device (email or Google Drive), then press Load a backup file there. This device keeps its own OpenRouter key.</p>
     <details class="adv"><summary>Testing (not needed day to day)</summary>
     ${aiKey() ? `<h2>Compare models</h2><p class="note">Writes this week's story with each model so you can choose on evidence. One attempt each, so the results show how often each gets it right first time.</p>
@@ -2727,6 +2752,7 @@ function adult() {
     a.href = URL.createObjectURL(new Blob([JSON.stringify(Object.assign({}, S, { orKey: undefined, aiKey: undefined }), null, 1)], { type: 'application/json' }));
     a.download = 'bellaspeller-backup-' + today() + '.json'; a.click();
   });
+  on('#oldcopy', saveBeforeUpdate);
   on('#restore', () => $('#restoreFile').click());
   const rf = $('#restoreFile'); if (rf) rf.onchange = async () => {
     const f = rf.files && rf.files[0]; if (!f) return;
@@ -3000,11 +3026,11 @@ function initUpdater() {
   const b = document.createElement('button');
   b.id = 'updbtn'; b.hidden = true; b.setAttribute('aria-label', 'Update the app');
   b.innerHTML = '<span class="updico">&#8635;</span><span>Update</span><small id="updver"></small>';
-  b.onclick = async () => { b.disabled = true; b.querySelector('span:nth-child(2)').textContent = 'Updating...'; await freshReload(latest); };
+  b.onclick = async () => { b.disabled = true; b.querySelector('span:nth-child(2)').textContent = 'Updating...'; await backupBeforeReload(); await freshReload(latest); };
   document.body.appendChild(b);
   // a small version label on every screen; tapping it fetches the newest files and reloads, whatever the check says
   const v = document.createElement('button'); v.id = 'vlabel'; v.textContent = 'v' + APP_VER; v.setAttribute('aria-label', 'Version ' + APP_VER + '. Tap to update.');
-  v.onclick = async () => { v.textContent = 'updating...'; await freshReload(latest); };
+  v.onclick = async () => { v.textContent = 'updating...'; if (latest && newer(latest, APP_VER)) await backupBeforeReload(); await freshReload(latest); };
   document.body.appendChild(v);
   let latest = null;
   const check = async () => {
